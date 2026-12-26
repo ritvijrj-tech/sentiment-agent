@@ -17,6 +17,10 @@ Given a piece of text, the agent:
 4. Produces a **human-readable explanation** and structured JSON output.
 5. Can break a **multi-sentence document** (review, support ticket, survey
    response) into a sentence-by-sentence breakdown plus an overall rollup.
+6. Optionally **drafts a reply email** (subject + body, tone matched to the
+   detected sentiment) that the user can review, edit, and send — using
+   `google/flan-t5-base`, grounded in the detected sentiment, emotion, and
+   aspects so it doesn't hallucinate unrelated content.
 
 It ships in two agent flavors:
 - `src/agent/sentiment_agent.py` — a fast, deterministic orchestrator (no LLM
@@ -44,10 +48,12 @@ flowchart LR
     AGENT --> EMO[Emotion Model<br/>DistilRoBERTa]
     AGENT --> ASP[Aspect Model<br/>BART-MNLI Zero-Shot]
     AGENT --> EXP[Explanation Generator]
+    AGENT --> REPLY[Reply Draft Generator<br/>Flan-T5]
 
     SENT -.->|HF Hub| HF[(Hugging Face<br/>Model Hub)]
     EMO -.->|HF Hub| HF
     ASP -.->|HF Hub| HF
+    REPLY -.->|HF Hub| HF
 ```
 
 ## Project layout
@@ -59,7 +65,8 @@ sentiment_agent/
 │   ├── models/
 │   │   ├── sentiment_model.py    # core sentiment pipeline (singleton)
 │   │   ├── emotion_model.py      # emotion classifier
-│   │   └── aspect_model.py       # zero-shot aspect classifier
+│   │   ├── aspect_model.py       # zero-shot aspect classifier
+│   │   └── reply_generator.py    # draft reply email generator
 │   ├── agent/
 │   │   ├── sentiment_agent.py    # deterministic orchestrator (default)
 │   │   └── langchain_agent.py    # optional LLM-driven ReAct agent
@@ -107,7 +114,15 @@ uvicorn src.api.main:app --reload --port 8000
 ```bash
 curl -X POST http://localhost:8000/analyze \
   -H "Content-Type: application/json" \
-  -d '{"text": "The app crashes constantly, very frustrating.", "include_aspects": true}'
+  -d '{"text": "The app crashes constantly, very frustrating.", "include_aspects": true, "include_reply": true, "sender_name": "Priya from Support"}'
+```
+
+To re-draft a reply without re-running classification (e.g. after a human
+edits the detected emotion/aspects):
+```bash
+curl -X POST http://localhost:8000/reply \
+  -H "Content-Type: application/json" \
+  -d '{"text": "The app crashes constantly.", "sentiment_label": "negative", "emotion_label": "anger"}'
 ```
 
 ### Streamlit demo
@@ -144,7 +159,12 @@ pytest tests/ -v
     {"aspect": "performance", "relevance": 0.44}
   ],
   "explanation": "Classified as 'negative' with moderate confidence (71%). Dominant emotion detected: anger (52%).",
-  "meta": {"steps_run": ["sentiment", "emotion", "aspect"], "latency_ms": 184.2}
+  "reply_draft": {
+    "subject": "We're sorry to hear about your experience",
+    "body": "Hi, thank you for letting us know. I'm sorry the checkout flow worked well but our support team missed your email — that's on us. I've flagged this for a follow-up today and you'll hear back within 24 hours. Best, the Support Team",
+    "tone": "empathetic, apologetic, and solution-focused"
+  },
+  "meta": {"steps_run": ["sentiment", "emotion", "aspect", "reply_draft"], "latency_ms": 184.2}
 }
 ```
 
